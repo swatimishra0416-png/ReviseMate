@@ -6,18 +6,12 @@ import {
   ChangeDetectorRef
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { HttpClient } from '@angular/common/http';
 
 import {
   Flashcard,
   FlashcardsService
 } from '../services/flashcards.service';
-
-interface Subject {
-  _id: string;
-  name: string;
-  normalizedName: string;
-}
+import { SubjectsService } from '../services/subjects.service';
 
 @Component({
   selector: 'app-flashcards',
@@ -50,8 +44,8 @@ export class Flashcards implements OnInit {
 
   constructor(
     private flashcardsService: FlashcardsService,
-    private cdr: ChangeDetectorRef,
-    private http: HttpClient
+    private subjectsService: SubjectsService,
+    private cdr: ChangeDetectorRef
   ) {}
 
   ngOnInit(): void {
@@ -63,35 +57,40 @@ export class Flashcards implements OnInit {
   loadSubjects(): void {
     this.isLoadingSubjects = true;
 
-    this.http.get<Subject[]>('http://localhost:3000/api/subjects')
-      .subscribe({
-        next: (data) => {
-          this.subjects = data.map(subject => subject.name);
+    this.subjectsService.getSubjects().subscribe({
+      next: (data) => {
+        this.subjects = data.map(subject => subject.name);
 
-          if (!this.subjects.includes(this.selectedSubject)) {
-            this.selectedSubject = this.subjects[0] || '';
-          }
+        this.selectedSubject =
+          this.subjectsService.findMatchingSubjectName(
+            this.subjects,
+            this.selectedSubject
+          ) ||
+          this.subjects[0] ||
+          '';
 
-          if (!this.subjects.includes(this.formSubject)) {
-            this.formSubject = this.selectedSubject;
-          }
+        this.formSubject =
+          this.subjectsService.findMatchingSubjectName(
+            this.subjects,
+            this.formSubject
+          ) || this.selectedSubject;
 
-          this.isLoadingSubjects = false;
-          this.cdr.detectChanges();
-        },
-        error: (error) => {
-          console.error('Error loading subjects:', error);
-          this.errorMessage =
-            'Could not load subjects. Check that your backend is running.';
-          this.isLoadingSubjects = false;
-          this.cdr.detectChanges();
-        }
-      });
+        this.isLoadingSubjects = false;
+        this.cdr.detectChanges();
+      },
+      error: (error) => {
+        console.error('Error loading subjects:', error);
+        this.errorMessage =
+          'Could not load subjects. Check that your backend is running.';
+        this.isLoadingSubjects = false;
+        this.cdr.detectChanges();
+      }
+    });
   }
 
   get filteredFlashcards(): Flashcard[] {
-    return this.flashcards.filter(
-      card => card.subject === this.selectedSubject
+    return this.flashcards.filter(card =>
+      this.subjectsService.subjectsMatch(card.subject, this.selectedSubject)
     );
   }
 
@@ -233,10 +232,15 @@ export class Flashcards implements OnInit {
       return;
     }
 
+    const matchedSubject = this.subjectsService.findMatchingSubjectName(
+      this.subjects,
+      card.subject
+    );
+
     this.editingId = card._id;
     this.question = card.question;
     this.answer = card.answer;
-    this.formSubject = card.subject;
+    this.formSubject = matchedSubject || this.subjects[0] || card.subject;
     this.clearMessages();
   }
 

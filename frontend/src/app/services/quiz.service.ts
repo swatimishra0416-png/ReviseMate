@@ -2,6 +2,7 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
+import { environment } from '../../environments/environment';
 
 export interface QuizQuestion {
   _id: string;
@@ -28,8 +29,8 @@ export interface QuizAttempt {
   providedIn: 'root'
 })
 export class QuizService {
-  private apiUrl = 'http://localhost:3000/api/quiz/questions';
-  private attemptsUrl = 'http://localhost:3000/api/quiz/attempts';
+  private apiUrl = `${environment.apiUrl}/quiz/questions`;
+  private attemptsUrl = `${environment.apiUrl}/quiz/attempts`;
 
   constructor(private http: HttpClient) {}
 

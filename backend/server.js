@@ -1,8 +1,24 @@
 
-const dns = require('node:dns');
-dns.setServers(['8.8.8.8']);
-
 require('dotenv').config();
+
+const dns = require('node:dns');
+
+// Preserve local DNS fallback (8.8.8.8) by default while allowing environments
+// such as Docker or custom networks to override or use system DNS ("system").
+const dnsServersEnv = process.env.DNS_SERVERS;
+if (dnsServersEnv === undefined) {
+  dns.setServers(['8.8.8.8']);
+} else if (
+  dnsServersEnv.trim() &&
+  dnsServersEnv.trim().toLowerCase() !== 'system'
+) {
+  dns.setServers(
+    dnsServersEnv
+      .split(',')
+      .map((server) => server.trim())
+      .filter(Boolean)
+  );
+}
 
 const express = require('express');
 const cors = require('cors');
@@ -24,9 +40,14 @@ const PORT = process.env.PORT || 3000;
 // Hide Express technology details from response headers
 app.disable('x-powered-by');
 
-// Allow requests from the local Angular development server
+// Allow requests from configured frontend origins (defaults to local Angular dev server)
+const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:4200')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
 app.use(cors({
-  origin: 'http://localhost:4200'
+  origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins
 }));
 
 // Limit incoming JSON request size
@@ -48,46 +69,72 @@ const allowedMindMapSubjects = [
 ];
 
 // ==================================================
-// NOTE VALIDATION
+// SUBJECT LOOKUP & NOTE VALIDATION
 // ==================================================
 
+function buildSubjectMatchFilter(subjectName) {
+  const escaped = subjectName
+    .trim()
+    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^\\s*${escaped}\\s*$`, 'i');
+}
+
+function createStatusError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+async function findExistingSubject(subject) {
+  if (typeof subject !== 'string' || !subject.trim()) {
+    return null;
+  }
+
+  return Subject.findOne({
+    normalizedName: subject.trim().toLowerCase()
+  });
+}
 
 async function validateNoteInput(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    return 'A valid JSON object is required.';
+    return { error: 'A valid JSON object is required.', existingSubject: null };
   }
 
   const { title, subject, content } = body;
 
   if (typeof title !== 'string' || !title.trim()) {
-    return 'A non-empty title is required.';
+    return { error: 'A non-empty title is required.', existingSubject: null };
   }
 
   if (title.trim().length > 200) {
-    return 'Title cannot exceed 200 characters.';
+    return { error: 'Title cannot exceed 200 characters.', existingSubject: null };
   }
 
   if (typeof subject !== 'string' || !subject.trim()) {
-    return 'Please select a valid subject.';
+    return { error: 'Please select a valid subject.', existingSubject: null };
   }
 
   if (typeof content !== 'string' || !content.trim()) {
-    return 'Non-empty study material is required.';
+    return { error: 'Non-empty study material is required.', existingSubject: null };
   }
 
   if (content.length > 100000) {
-    return 'Study material cannot exceed 100,000 characters.';
+    return {
+      error: 'Study material cannot exceed 100,000 characters.',
+      existingSubject: null
+    };
   }
 
-  const subjectExists = await Subject.exists({
-    normalizedName: subject.trim().toLowerCase()
-  });
+  const existingSubject = await findExistingSubject(subject);
 
-  if (!subjectExists) {
-    return 'Please select a subject that exists in ReviseMate.';
+  if (!existingSubject) {
+    return {
+      error: 'Please select a subject that exists in ReviseMate.',
+      existingSubject: null
+    };
   }
 
-  return null;
+  return { error: null, existingSubject };
 }
 
 // ==================================================
@@ -185,32 +232,129 @@ app.put('/api/subjects/:id', async (req, res) => {
     });
   }
 
+  const session = await mongoose.startSession();
+
   try {
     const cleanName = name.trim();
+    const cleanNormalizedName = cleanName.toLowerCase();
+    let updatedSubject = null;
 
-    const subject = await Subject.findByIdAndUpdate(
-      id,
-      {
-        name: cleanName,
-        normalizedName: cleanName.toLowerCase()
-      },
-      {
-        new: true,
-        runValidators: true
+    await session.withTransaction(async () => {
+      const existingSubject = await Subject.findById(id).session(session);
+
+      if (!existingSubject) {
+        throw createStatusError(404, 'Subject not found.');
       }
-    );
 
-    if (!subject) {
-      return res.status(404).json({
-        message: 'Subject not found.'
+      const duplicateSubject = await Subject.findOne({
+        normalizedName: cleanNormalizedName,
+        _id: { $ne: id }
+      }).session(session);
+
+      if (duplicateSubject) {
+        throw createStatusError(409, 'This subject already exists.');
+      }
+
+      const previousName = existingSubject.name;
+      const previousNormalizedName = existingSubject.normalizedName;
+      const previousMatch = buildSubjectMatchFilter(previousName);
+
+      // Detect duplicate or conflicting MindMaps before updating any collection
+      const matchingMindMapsCount = await MindMap.countDocuments({
+        subject: previousMatch
+      }).session(session);
+
+      if (matchingMindMapsCount > 1) {
+        throw createStatusError(
+          409,
+          'Cannot rename subject because multiple mind maps exist with different casing or spacing for this subject.'
+        );
+      }
+
+      if (previousNormalizedName !== cleanNormalizedName) {
+        const targetMatch = buildSubjectMatchFilter(cleanName);
+        const conflictingMindMap = await MindMap.findOne({
+          subject: targetMatch
+        }).session(session);
+
+        if (conflictingMindMap) {
+          throw createStatusError(
+            409,
+            'Cannot rename subject because a mind map already exists for the target subject name.'
+          );
+        }
+      }
+
+      updatedSubject = await Subject.findByIdAndUpdate(
+        id,
+        {
+          name: cleanName,
+          normalizedName: cleanNormalizedName
+        },
+        {
+          new: true,
+          runValidators: true,
+          session
+        }
+      );
+
+      if (!updatedSubject) {
+        throw createStatusError(404, 'Subject not found.');
+      }
+
+      // If the canonical name changed, update all matching records (including legacy casing/whitespace).
+      // If the canonical name stayed the same, safely normalize only mismatched legacy records.
+      const cascadeQuery =
+        previousName !== updatedSubject.name
+          ? { subject: previousMatch }
+          : { subject: { $regex: previousMatch, $ne: updatedSubject.name } };
+
+      const subjectModels = [
+        Note,
+        Flashcard,
+        MindMap,
+        QuizQuestion,
+        QuizAttempt,
+        GeneratedQuiz
+      ];
+
+      // Run updates sequentially within the single MongoDB transaction session
+      for (const Model of subjectModels) {
+        try {
+          await Model.updateMany(
+            cascadeQuery,
+            { $set: { subject: updatedSubject.name } },
+            { session }
+          );
+        } catch (modelError) {
+          if (Model === MindMap && modelError.code === 11000) {
+            throw createStatusError(
+              409,
+              'Cannot rename subject because a mind map already exists for the target subject name.'
+            );
+          }
+          throw modelError;
+        }
+      }
+    });
+
+    res.json(updatedSubject);
+  } catch (error) {
+    if (error.statusCode) {
+      return res.status(error.statusCode).json({
+        message: error.message
       });
     }
 
-    res.json(subject);
-  } catch (error) {
     if (error.code === 11000) {
       return res.status(409).json({
         message: 'This subject already exists.'
+      });
+    }
+
+    if (error.name === 'ValidationError') {
+      return res.status(400).json({
+        message: 'Invalid subject data.'
       });
     }
 
@@ -218,6 +362,8 @@ app.put('/api/subjects/:id', async (req, res) => {
     res.status(500).json({
       message: 'Failed to update subject.'
     });
+  } finally {
+    await session.endSession();
   }
 });
 
@@ -296,7 +442,7 @@ app.get('/api/notes/:id', async (req, res) => {
 
 // POST: Create a note
 app.post('/api/notes', async (req, res) => {
-  const validationError = await validateNoteInput(req.body);
+  const { error: validationError, existingSubject } = await validateNoteInput(req.body);
 
   if (validationError) {
     return res.status(400).json({
@@ -305,11 +451,11 @@ app.post('/api/notes', async (req, res) => {
   }
 
   try {
-    const { title, subject, content } = req.body;
+    const { title, content } = req.body;
 
     const note = await Note.create({
       title: title.trim(),
-      subject,
+      subject: existingSubject.name,
       content: content.trim()
     });
 
@@ -336,7 +482,7 @@ app.put('/api/notes/:id', async (req, res) => {
     });
   }
 
-const validationError = await validateNoteInput(req.body);
+  const { error: validationError, existingSubject } = await validateNoteInput(req.body);
   if (validationError) {
     return res.status(400).json({
       message: validationError
@@ -344,13 +490,13 @@ const validationError = await validateNoteInput(req.body);
   }
 
   try {
-    const { title, subject, content } = req.body;
+    const { title, content } = req.body;
 
     const note = await Note.findByIdAndUpdate(
       req.params.id,
       {
         title: title.trim(),
-        subject,
+        subject: existingSubject.name,
         content: content.trim()
       },
       {
@@ -429,8 +575,8 @@ app.get('/api/flashcards', async (req, res) => {
 app.post('/api/flashcards', async (req, res) => {
   try {
     const { question, answer, subject } = req.body || {};
+    const existingSubject = await findExistingSubject(subject);
 
-    
     if (
       typeof question !== 'string' ||
       !question.trim() ||
@@ -438,10 +584,7 @@ app.post('/api/flashcards', async (req, res) => {
       typeof answer !== 'string' ||
       !answer.trim() ||
       answer.trim().length > 5000 ||
-      typeof subject !== 'string' ||
-      !(await Subject.exists({
-        normalizedName: subject.trim().toLowerCase()
-      }))
+      !existingSubject
     ) {
       return res.status(400).json({
         message: 'Enter a valid question, answer, and existing subject.'
@@ -452,7 +595,7 @@ app.post('/api/flashcards', async (req, res) => {
     const flashcard = await Flashcard.create({
       question: question.trim(),
       answer: answer.trim(),
-      subject
+      subject: existingSubject.name
     });
 
     res.status(201).json(flashcard);
@@ -474,8 +617,8 @@ app.put('/api/flashcards/:id', async (req, res) => {
     }
 
     const { question, answer, subject } = req.body || {};
+    const existingSubject = await findExistingSubject(subject);
 
-    
     if (
       typeof question !== 'string' ||
       !question.trim() ||
@@ -483,10 +626,7 @@ app.put('/api/flashcards/:id', async (req, res) => {
       typeof answer !== 'string' ||
       !answer.trim() ||
       answer.trim().length > 5000 ||
-      typeof subject !== 'string' ||
-      !(await Subject.exists({
-        normalizedName: subject.trim().toLowerCase()
-      }))
+      !existingSubject
     ) {
       return res.status(400).json({
         message: 'Enter a valid question, answer, and existing subject.'
@@ -499,7 +639,7 @@ app.put('/api/flashcards/:id', async (req, res) => {
       {
         question: question.trim(),
         answer: answer.trim(),
-        subject
+        subject: existingSubject.name
       },
       {
         new: true,
@@ -612,19 +752,15 @@ app.get('/api/mindmaps', async (req, res) => {
 // GET: Fetch a mind map for one subject
 app.get('/api/mindmaps/:subject', async (req, res) => {
   try {
-    const subject = req.params.subject;
+    const existingSubject = await findExistingSubject(req.params.subject);
 
-    if (
-  !(await Subject.exists({
-    normalizedName: subject.trim().toLowerCase()
-  }))
-) {
-  return res.status(400).json({
-    message: 'Invalid subject. Please select an existing subject.'
-  });
-}
+    if (!existingSubject) {
+      return res.status(400).json({
+        message: 'Invalid subject. Please select an existing subject.'
+      });
+    }
 
-    const mindMap = await MindMap.findOne({ subject });
+    const mindMap = await MindMap.findOne({ subject: existingSubject.name });
 
     if (!mindMap) {
       return res.status(404).json({
@@ -644,16 +780,11 @@ app.get('/api/mindmaps/:subject', async (req, res) => {
 // PUT: Create or save a mind map for a subject
 app.put('/api/mindmaps/:subject', async (req, res) => {
   try {
-    const subject = req.params.subject;
     const body = req.body || {};
     const { centralTopic, topics } = body;
+    const existingSubject = await findExistingSubject(req.params.subject);
 
-    
-    if (
-      !(await Subject.exists({
-        normalizedName: subject.trim().toLowerCase()
-      }))
-    ) {
+    if (!existingSubject) {
       return res.status(400).json({
         message: 'Invalid subject. Please select an existing subject.'
       });
@@ -710,10 +841,10 @@ app.put('/api/mindmaps/:subject', async (req, res) => {
     }));
 
     const mindMap = await MindMap.findOneAndUpdate(
-      { subject },
+      { subject: existingSubject.name },
       {
         $set: {
-          subject,
+          subject: existingSubject.name,
           centralTopic: centralTopic.trim(),
           topics: cleanTopics
         }
@@ -738,21 +869,17 @@ app.put('/api/mindmaps/:subject', async (req, res) => {
 // DELETE: Delete a saved mind map for a subject
 app.delete('/api/mindmaps/:subject', async (req, res) => {
   try {
-    const subject = req.params.subject;
+    const existingSubject = await findExistingSubject(req.params.subject);
 
-    
-if (
-  !(await Subject.exists({
-    normalizedName: subject.trim().toLowerCase()
-  }))
-) {
-  return res.status(400).json({
-    message: 'Invalid subject. Please select an existing subject.'
-  });
-}
+    if (!existingSubject) {
+      return res.status(400).json({
+        message: 'Invalid subject. Please select an existing subject.'
+      });
+    }
 
-
-    const mindMap = await MindMap.findOneAndDelete({ subject });
+    const mindMap = await MindMap.findOneAndDelete({
+      subject: existingSubject.name
+    });
 
     if (!mindMap) {
       return res.status(404).json({
@@ -1256,4 +1383,8 @@ async function startServer() {
   }
 }
 
-startServer();
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = app;

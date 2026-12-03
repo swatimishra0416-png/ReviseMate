@@ -86,7 +86,7 @@
         <h2>{{ currentQuestion.question }}</h2>
 
         <div class="quiz-options">
-          @for (option of currentQuestion.options; track option) {
+          @for (option of currentQuestion.options; track $index) {
             <button
               class="quiz-option"
               [class.selected]="selectedAnswer === option"

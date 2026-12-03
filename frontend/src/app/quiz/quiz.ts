@@ -2,10 +2,14 @@
 import {
   Component,
   ChangeDetectorRef,
-  OnInit
+  DestroyRef,
+  OnInit,
+  ViewChild,
+  inject
 } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
+import { Subscription } from 'rxjs';
 import { QuizHistory } from '../quiz-history/quiz-history';
 
 import {
@@ -13,12 +17,7 @@ import {
   QuizQuestion,
   QuizAnswer
 } from '../services/quiz.service';
-
-interface Subject {
-  _id: string;
-  name: string;
-  normalizedName: string;
-}
+import { SubjectsService } from '../services/subjects.service';
 
 @Component({
   standalone: true,
@@ -28,11 +27,19 @@ interface Subject {
   templateUrl: './quiz.html',
 })
 export class Quiz implements OnInit {
+  private readonly destroyRef = inject(DestroyRef);
+
+  @ViewChild(QuizHistory)
+  private quizHistory?: QuizHistory;
+
   subjectName = '';
   showSubjectSelection = false;
 
   subjects: string[] = [];
   isLoadingSubjects = true;
+  private subjectsLoaded = false;
+  private activeQuestionsSub: Subscription | null = null;
+  private questionsRequestId = 0;
 
   questions: QuizQuestion[] = [];
 
@@ -58,47 +65,38 @@ export class Quiz implements OnInit {
     private route: ActivatedRoute,
     private router: Router,
     private quizService: QuizService,
-    private cdr: ChangeDetectorRef,
-    private http: HttpClient
+    private subjectsService: SubjectsService,
+    private cdr: ChangeDetectorRef
   ) {}
 
   ngOnInit(): void {
     this.loadSubjects();
+
+    this.route.paramMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(params => {
+        if (!this.subjectsLoaded) {
+          return;
+        }
+
+        this.applyRouteSubject(params.get('subject'));
+        this.cdr.detectChanges();
+      });
   }
 
   // Load subjects dynamically from MongoDB.
   loadSubjects(): void {
     this.isLoadingSubjects = true;
 
-    this.http.get<Subject[]>('http://localhost:3000/api/subjects')
+    this.subjectsService.getSubjects()
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (data) => {
           this.subjects = data.map(subject => subject.name);
+          this.subjectsLoaded = true;
           this.isLoadingSubjects = false;
 
-          const routeSubject =
-            this.route.snapshot.paramMap.get('subject');
-
-          if (routeSubject && this.subjects.includes(routeSubject)) {
-            this.subjectName = routeSubject;
-            this.showSubjectSelection = false;
-            this.loadQuestions();
-          } else {
-            this.subjectName = '';
-            this.showSubjectSelection = true;
-            this.loading = false;
-
-            if (routeSubject) {
-              this.errorMessage =
-                'That subject is not available. Please choose a subject below.';
-            } else if (this.subjects.length === 0) {
-              this.errorMessage =
-                'No subjects available. Please add a subject first.';
-            } else {
-              this.errorMessage = '';
-            }
-          }
-
+          this.applyRouteSubject(this.route.snapshot.paramMap.get('subject'));
           this.cdr.detectChanges();
         },
         error: (error) => {
@@ -113,77 +111,143 @@ export class Quiz implements OnInit {
       });
   }
 
-  get currentQuestion(): QuizQuestion | undefined {
-    return this.questions[this.currentQuestionIndex];
-  }
+  private applyRouteSubject(routeSubject: string | null): void {
+    const matchedSubject = this.subjectsService.findMatchingSubjectName(
+      this.subjects,
+      routeSubject
+    );
 
-  // Load questions for the selected subject.
-  loadQuestions(): void {
-    if (!this.subjectName) {
-      return;
-    }
-
-    this.loading = true;
-    this.errorMessage = '';
-    this.answerError = '';
-
-    this.quizService.getQuestions(this.subjectName).subscribe({
-      next: (questions) => {
-        this.questions = questions;
-        this.currentQuestionIndex = 0;
-        this.selectedAnswer = '';
-        this.score = 0;
-        this.quizFinished = false;
-        this.answerSubmitted = false;
-        this.currentAnswer = null;
-
-        this.loading = false;
-
-        if (questions.length === 0) {
-          this.errorMessage =
-            'No quiz questions are available for this subject yet.';
-        }
-
-        this.cdr.detectChanges();
-      },
-      error: (error) => {
-        console.error('Could not load quiz questions:', error);
-
-        this.loading = false;
-        this.errorMessage =
-          'Could not load quiz questions. Please check that the backend is running and try again.';
-
-        this.cdr.detectChanges();
+    if (routeSubject && matchedSubject) {
+      if (routeSubject !== matchedSubject) {
+        this.router.navigate(['/quiz', matchedSubject], { replaceUrl: true });
+        return;
       }
-    });
-  }
 
-  selectSubject(subject: string): void {
-    if (!this.subjects.includes(subject)) {
+      if (
+        this.subjectName === matchedSubject &&
+        !this.showSubjectSelection
+      ) {
+        return;
+      }
+
+      this.subjectName = matchedSubject;
+      this.showSubjectSelection = false;
+      this.resetQuizProgress();
+      this.loadQuestions();
       return;
     }
 
-    this.errorMessage = '';
+    this.activeQuestionsSub?.unsubscribe();
+    this.subjectName = '';
+    this.showSubjectSelection = true;
+    this.questions = [];
+    this.loading = false;
+    this.resetQuizProgress();
 
-    this.router.navigate(['/quiz', subject]);
+    if (routeSubject) {
+      this.errorMessage =
+        'That subject is not available. Please choose a subject below.';
+    } else if (this.subjects.length === 0) {
+      this.errorMessage =
+        'No subjects available. Please add a subject first.';
+    } else {
+      this.errorMessage = '';
+    }
   }
 
-  chooseAnotherSubject(): void {
-    this.showSubjectSelection = true;
-    this.subjectName = '';
-    this.questions = [];
+  private resetQuizProgress(): void {
     this.currentQuestionIndex = 0;
     this.selectedAnswer = '';
     this.score = 0;
     this.quizFinished = false;
     this.answerSubmitted = false;
     this.currentAnswer = null;
-
-    this.errorMessage = '';
     this.answerError = '';
     this.savingAttempt = false;
     this.attemptSaved = false;
     this.attemptSaveError = '';
+  }
+
+  get currentQuestion(): QuizQuestion | undefined {
+    return this.questions[this.currentQuestionIndex];
+  }
+
+  // Load questions for the selected subject.
+  loadQuestions(): void {
+    const targetSubject = this.subjectName;
+    if (!targetSubject) {
+      return;
+    }
+
+    this.activeQuestionsSub?.unsubscribe();
+    const requestId = ++this.questionsRequestId;
+
+    this.loading = true;
+    this.errorMessage = '';
+    this.answerError = '';
+
+    this.activeQuestionsSub = this.quizService
+      .getQuestions(targetSubject)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (questions) => {
+          if (
+            requestId !== this.questionsRequestId ||
+            this.subjectName !== targetSubject
+          ) {
+            return;
+          }
+
+          this.questions = questions;
+          this.resetQuizProgress();
+          this.loading = false;
+
+          if (questions.length === 0) {
+            this.errorMessage =
+              'No quiz questions are available for this subject yet.';
+          }
+
+          this.cdr.detectChanges();
+        },
+        error: (error) => {
+          if (
+            requestId !== this.questionsRequestId ||
+            this.subjectName !== targetSubject
+          ) {
+            return;
+          }
+
+          console.error('Could not load quiz questions:', error);
+
+          this.loading = false;
+          this.errorMessage =
+            'Could not load quiz questions. Please check that the backend is running and try again.';
+
+          this.cdr.detectChanges();
+        }
+      });
+  }
+
+  selectSubject(subject: string): void {
+    const matchedSubject = this.subjectsService.findMatchingSubjectName(
+      this.subjects,
+      subject
+    );
+    if (!matchedSubject) {
+      return;
+    }
+
+    this.errorMessage = '';
+    this.router.navigate(['/quiz', matchedSubject]);
+  }
+
+  chooseAnotherSubject(): void {
+    this.activeQuestionsSub?.unsubscribe();
+    this.showSubjectSelection = true;
+    this.subjectName = '';
+    this.questions = [];
+    this.errorMessage = '';
+    this.resetQuizProgress();
 
     this.router.navigate(['/quiz']);
   }
@@ -278,6 +342,7 @@ export class Quiz implements OnInit {
 
           this.savingAttempt = false;
           this.attemptSaved = true;
+          this.quizHistory?.loadHistory();
 
           this.cdr.detectChanges();
         },

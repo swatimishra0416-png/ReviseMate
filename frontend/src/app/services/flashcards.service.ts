@@ -2,6 +2,7 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
+import { environment } from '../../environments/environment';
 
 export interface Flashcard {
   _id?: string;
@@ -17,7 +18,7 @@ export interface Flashcard {
   providedIn: 'root'
 })
 export class FlashcardsService {
-  private apiUrl = 'http://localhost:3000/api/flashcards';
+  private apiUrl = `${environment.apiUrl}/flashcards`;
 
   constructor(private http: HttpClient) {}
 

@@ -2,6 +2,17 @@
 const { GoogleGenAI } = require('@google/genai');
 
 const MAX_SOURCE_LENGTH = 30000;
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+
+function getGeminiModel() {
+  const configuredModel = process.env.GEMINI_MODEL;
+
+  if (typeof configuredModel === 'string' && configuredModel.trim()) {
+    return configuredModel.trim();
+  }
+
+  return DEFAULT_GEMINI_MODEL;
+}
 
 function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -65,7 +76,7 @@ ${sourceText}
 `;
 
   const response = await ai.models.generateContent({
-    model: 'gemini-3.8-flash',
+    model: getGeminiModel(),
     contents: prompt,
     config: {
       responseMimeType: 'application/json'

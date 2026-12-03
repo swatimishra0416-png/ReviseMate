@@ -6,13 +6,7 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
-import { HttpClient } from '@angular/common/http';
-
-interface Subject {
-  _id: string;
-  name: string;
-  normalizedName: string;
-}
+import { Subject, SubjectsService } from '../services/subjects.service';
 
 @Component({
   selector: 'app-subjects',
@@ -22,8 +16,6 @@ interface Subject {
   styleUrl: './subjects.css'
 })
 export class Subjects implements OnInit {
-  private readonly apiUrl = 'http://localhost:3000/api/subjects';
-
   subjects: Subject[] = [];
   isLoading = true;
   isSaving = false;
@@ -37,7 +29,7 @@ export class Subjects implements OnInit {
 
   constructor(
     private router: Router,
-    private http: HttpClient,
+    private subjectsService: SubjectsService,
     private cdr: ChangeDetectorRef
   ) {}
 
@@ -49,7 +41,7 @@ export class Subjects implements OnInit {
     this.isLoading = true;
     this.errorMessage = '';
 
-    this.http.get<Subject[]>(this.apiUrl).subscribe({
+    this.subjectsService.getSubjects().subscribe({
       next: (data) => {
         this.subjects = data;
         this.isLoading = false;
@@ -81,7 +73,7 @@ export class Subjects implements OnInit {
 
     this.isSaving = true;
 
-    this.http.post<Subject>(this.apiUrl, { name }).subscribe({
+    this.subjectsService.createSubject(name).subscribe({
       next: (createdSubject) => {
         this.subjects = [...this.subjects, createdSubject];
         this.newSubjectName = '';
@@ -134,10 +126,7 @@ export class Subjects implements OnInit {
 
     this.isSaving = true;
 
-    this.http.put<Subject>(
-      `${this.apiUrl}/${subject._id}`,
-      { name }
-    ).subscribe({
+    this.subjectsService.updateSubject(subject._id, name).subscribe({
       next: (updatedSubject) => {
         this.subjects = this.subjects.map((item) =>
           item._id === subject._id
@@ -175,7 +164,7 @@ export class Subjects implements OnInit {
     this.successMessage = '';
     this.isSaving = true;
 
-    this.http.delete(`${this.apiUrl}/${subject._id}`).subscribe({
+    this.subjectsService.deleteSubject(subject._id).subscribe({
       next: () => {
         this.subjects = this.subjects.filter(
           (item) => item._id !== subject._id

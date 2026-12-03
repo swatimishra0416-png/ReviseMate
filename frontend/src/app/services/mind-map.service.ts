@@ -2,6 +2,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
+import { environment } from '../../environments/environment';
 
 export interface MindMapTopic {
   title: string;
@@ -23,7 +24,7 @@ export interface SubjectMindMap {
 export class MindMapService {
   private http = inject(HttpClient);
 
-  private apiUrl = 'http://localhost:3000/api/mindmaps';
+  private apiUrl = `${environment.apiUrl}/mindmaps`;
 
   // Get all saved mind maps
   getAllMindMaps(): Observable<SubjectMindMap[]> {

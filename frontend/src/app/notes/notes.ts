@@ -5,14 +5,8 @@ import {
   ChangeDetectorRef
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { HttpClient } from '@angular/common/http';
 import { NotesService, StudyMaterial } from '../services/notes.service';
-
-interface Subject {
-  _id: string;
-  name: string;
-  normalizedName: string;
-}
+import { SubjectsService } from '../services/subjects.service';
 
 @Component({
   selector: 'app-notes',
@@ -24,7 +18,7 @@ interface Subject {
 export class Notes implements OnInit {
   materialTitle = '';
   selectedFileName = '';
-  selectedSubject = 'Computer Networks';
+  selectedSubject = '';
   studyMaterial = '';
 
   subjects: string[] = [];
@@ -42,8 +36,8 @@ export class Notes implements OnInit {
 
   constructor(
     private notesService: NotesService,
-    private cdr: ChangeDetectorRef,
-    private http: HttpClient
+    private subjectsService: SubjectsService,
+    private cdr: ChangeDetectorRef
   ) {}
 
   ngOnInit(): void {
@@ -55,25 +49,33 @@ export class Notes implements OnInit {
   loadSubjects(): void {
     this.isLoadingSubjects = true;
 
-    this.http.get<Subject[]>('http://localhost:3000/api/subjects')
-      .subscribe({
-        next: (data) => {
-          this.subjects = data.map(subject => subject.name);
+    this.subjectsService.getSubjects().subscribe({
+      next: (data) => {
+        this.subjects = data.map(subject => subject.name);
+        const matchedSelected = this.subjectsService.findMatchingSubjectName(
+          this.subjects,
+          this.selectedSubject
+        );
+        this.selectedSubject = matchedSelected || this.subjects[0] || '';
 
-          if (!this.subjects.includes(this.selectedSubject)) {
-            this.selectedSubject = this.subjects[0] || '';
-          }
-
-          this.isLoadingSubjects = false;
-          this.cdr.detectChanges();
-        },
-        error: (error) => {
-          console.error('Error loading subjects:', error);
-          this.message = 'Could not load subjects. Check that the backend is running.';
-          this.isLoadingSubjects = false;
-          this.cdr.detectChanges();
+        if (this.filterSubject) {
+          this.filterSubject =
+            this.subjectsService.findMatchingSubjectName(
+              this.subjects,
+              this.filterSubject
+            ) || '';
         }
-      });
+
+        this.isLoadingSubjects = false;
+        this.cdr.detectChanges();
+      },
+      error: (error) => {
+        console.error('Error loading subjects:', error);
+        this.message = 'Could not load subjects. Check that the backend is running.';
+        this.isLoadingSubjects = false;
+        this.cdr.detectChanges();
+      }
+    });
   }
 
   // Fetch saved notes from the backend
@@ -112,7 +114,10 @@ export class Notes implements OnInit {
 
       const matchesSubject =
         !this.filterSubject ||
-        material.subject === this.filterSubject;
+        this.subjectsService.subjectsMatch(
+          material.subject,
+          this.filterSubject
+        );
 
       return matchesSearch && matchesSubject;
     });
@@ -144,17 +149,13 @@ export class Notes implements OnInit {
     if (this.editingId !== null) {
       this.notesService.updateNote(this.editingId, material).subscribe({
         next: (updatedMaterial) => {
-          const index = this.savedMaterials.findIndex(
-            item => item._id === updatedMaterial._id
+          this.savedMaterials = this.savedMaterials.map(item =>
+            item._id === updatedMaterial._id ? updatedMaterial : item
           );
-
-          if (index !== -1) {
-            this.savedMaterials[index] = updatedMaterial;
-          }
 
           this.message = 'Study material updated successfully!';
           this.resetForm();
-          this.loadMaterials();
+          this.cdr.detectChanges();
         },
         error: (error) => {
           console.error('Error updating note:', error);
@@ -185,8 +186,13 @@ export class Notes implements OnInit {
       return;
     }
 
+    const matchedSubject = this.subjectsService.findMatchingSubjectName(
+      this.subjects,
+      material.subject
+    );
+
     this.materialTitle = material.title;
-    this.selectedSubject = material.subject;
+    this.selectedSubject = matchedSubject || this.subjects[0] || material.subject;
     this.studyMaterial = material.content;
     this.editingId = material._id;
     this.selectedFileName = '';
@@ -259,9 +265,11 @@ export class Notes implements OnInit {
       this.selectedFileName = file.name;
       this.message = 'File loaded successfully! You can now save your study material.';
       input.value = '';
+      this.cdr.detectChanges();
     } catch (error) {
       console.error('Error reading file:', error);
       this.message = 'Could not read the file. Please try again.';
+      this.cdr.detectChanges();
     }
   }
 }

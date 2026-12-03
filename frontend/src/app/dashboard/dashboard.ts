@@ -5,8 +5,9 @@ import {
   OnInit,
   ChangeDetectorRef
 } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { catchError, forkJoin, of } from 'rxjs';
 
+import { SubjectsService } from '../services/subjects.service';
 import { NotesService } from '../services/notes.service';
 import {
   FlashcardsService,
@@ -16,12 +17,6 @@ import {
   QuizService,
   QuizAttempt
 } from '../services/quiz.service';
-
-interface Subject {
-  _id: string;
-  name: string;
-  normalizedName: string;
-}
 
 @Component({
   selector: 'app-dashboard',
@@ -44,11 +39,11 @@ export class Dashboard implements OnInit {
   loading = true;
   errorMessage = '';
 
-    constructor(
+  constructor(
+    private subjectsService: SubjectsService,
     private notesService: NotesService,
     private flashcardsService: FlashcardsService,
     private quizService: QuizService,
-    private http: HttpClient,
     private cdr: ChangeDetectorRef,
     private router: Router
   ) {}
@@ -61,96 +56,64 @@ export class Dashboard implements OnInit {
     this.loading = true;
     this.errorMessage = '';
 
-    let subjectsLoaded = false;
-    let notesLoaded = false;
-    let flashcardsLoaded = false;
-    let quizLoaded = false;
-    let hasError = false;
-
-    const finishLoading = (): void => {
-      if (
-        subjectsLoaded &&
-        notesLoaded &&
-        flashcardsLoaded &&
-        quizLoaded
-      ) {
-        this.loading = false;
-
-        if (hasError) {
-          this.errorMessage =
-            'Some dashboard statistics could not be loaded. Please check your backend.';
-        }
-
-        this.cdr.detectChanges();
-      }
-    };
-
-    // Fetch subjects from MongoDB.
-    this.http.get<Subject[]>('http://localhost:3000/api/subjects')
-      .subscribe({
-        next: subjects => {
-          this.totalSubjects = subjects.length;
-          subjectsLoaded = true;
-          finishLoading();
-        },
-        error: error => {
+    forkJoin({
+      subjects: this.subjectsService.getSubjects().pipe(
+        catchError(error => {
           console.error('Could not load subjects:', error);
-          hasError = true;
-          subjectsLoaded = true;
-          finishLoading();
-        }
-      });
+          return of(null);
+        })
+      ),
+      notes: this.notesService.getNotes().pipe(
+        catchError(error => {
+          console.error('Could not load notes:', error);
+          return of(null);
+        })
+      ),
+      flashcards: this.flashcardsService.getFlashcards().pipe(
+        catchError(error => {
+          console.error('Could not load flashcards:', error);
+          return of(null);
+        })
+      ),
+      attempts: this.quizService.getAttempts().pipe(
+        catchError(error => {
+          console.error('Could not load quiz attempts:', error);
+          return of(null);
+        })
+      )
+    }).subscribe(({ subjects, notes, flashcards, attempts }) => {
+      let hasError = false;
 
-    // Fetch saved notes.
-    this.notesService.getNotes().subscribe({
-      next: notes => {
+      if (subjects !== null) {
+        this.totalSubjects = subjects.length;
+      } else {
+        hasError = true;
+      }
+
+      if (notes !== null) {
         this.totalNotes = notes.length;
-        notesLoaded = true;
-        finishLoading();
-      },
-      error: error => {
-        console.error('Could not load notes:', error);
+      } else {
         hasError = true;
-        notesLoaded = true;
-        finishLoading();
       }
-    });
 
-    // Calculate flashcard revision progress.
-    this.flashcardsService.getFlashcards().subscribe({
-      next: (cards: Flashcard[]) => {
-        this.totalFlashcards = cards.length;
-
-        this.masteredFlashcards = cards.filter(
-          card => card.status === 'known'
+      if (flashcards !== null) {
+        this.totalFlashcards = flashcards.length;
+        this.masteredFlashcards = flashcards.filter(
+          (card: Flashcard) => card.status === 'known'
         ).length;
-
-        this.revisionProgress = cards.length
-          ? Math.round(
-              (this.masteredFlashcards / cards.length) * 100
-            )
+        this.revisionProgress = flashcards.length
+          ? Math.round((this.masteredFlashcards / flashcards.length) * 100)
           : 0;
-
-        flashcardsLoaded = true;
-        finishLoading();
-      },
-      error: error => {
-        console.error('Could not load flashcards:', error);
+      } else {
         hasError = true;
-        flashcardsLoaded = true;
-        finishLoading();
       }
-    });
 
-    // Calculate the average score across quiz attempts.
-    this.quizService.getAttempts().subscribe({
-      next: (attempts: QuizAttempt[]) => {
+      if (attempts !== null) {
         this.totalQuizAttempts = attempts.length;
-
         this.averageQuizScore = attempts.length
           ? Math.round(
               attempts.reduce(
-                (sum, attempt) =>
+                (sum: number, attempt: QuizAttempt) =>
                   sum +
                   (attempt.totalQuestions > 0
                     ? (attempt.score / attempt.totalQuestions) * 100
@@ -159,19 +122,21 @@ export class Dashboard implements OnInit {
               ) / attempts.length
             )
           : 0;
-
-        quizLoaded = true;
-        finishLoading();
-      },
-      error: error => {
-        console.error('Could not load quiz attempts:', error);
+      } else {
         hasError = true;
-        quizLoaded = true;
-        finishLoading();
       }
+
+      if (hasError) {
+        this.errorMessage =
+          'Some dashboard statistics could not be loaded. Please check your backend.';
+      }
+
+      this.loading = false;
+      this.cdr.detectChanges();
     });
   }
+
   navigateTo(path: string): void {
-  this.router.navigate([path]);
-}
+    this.router.navigate([path]);
+  }
 }

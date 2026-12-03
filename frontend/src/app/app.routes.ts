@@ -10,6 +10,11 @@ import { QuizHistory } from './quiz-history/quiz-history';
 
 export const routes: Routes = [
   {
+    path: '',
+    redirectTo: 'dashboard',
+    pathMatch: 'full'
+  },
+  {
     path: 'dashboard',
     component: Dashboard
   },
@@ -29,22 +34,24 @@ export const routes: Routes = [
     path: 'flashcards',
     component: Flashcards
   },
-  
-{
-  path: 'quiz',
-  component: Quiz
-},
-{
-  path: 'quiz/:subject',
-  component: Quiz
-}
-,
   {
-    path: 'revision/:subject', 
-    component: Revision 
+    path: 'quiz',
+    component: Quiz
   },
   {
-  path: 'quiz-history',
-  component: QuizHistory
-}
+    path: 'quiz/:subject',
+    component: Quiz
+  },
+  {
+    path: 'revision/:subject',
+    component: Revision
+  },
+  {
+    path: 'quiz-history',
+    component: QuizHistory
+  },
+  {
+    path: '**',
+    redirectTo: 'dashboard'
+  }
 ];

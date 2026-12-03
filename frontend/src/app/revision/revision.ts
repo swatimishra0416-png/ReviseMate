@@ -1,5 +1,12 @@
 
-import { Component } from '@angular/core';
+import {
+  ChangeDetectorRef,
+  Component,
+  DestroyRef,
+  OnInit,
+  inject
+} from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 
 
@@ -14,7 +21,9 @@ interface Flashcard {
   templateUrl: './revision.html',
   styleUrl: './revision.css'
 })
-export class Revision {
+export class Revision implements OnInit {
+  private readonly destroyRef = inject(DestroyRef);
+
   subjectName = '';
   selectedOption = '';
   showRevisionContent = false;
@@ -113,12 +122,30 @@ export class Revision {
   };
 
   constructor(
-  private route: ActivatedRoute,
-  private router: Router
-) {
-  this.subjectName =
-    this.route.snapshot.paramMap.get('subject') || '';
-}
+    private route: ActivatedRoute,
+    private router: Router,
+    private cdr: ChangeDetectorRef
+  ) {
+    this.subjectName =
+      this.route.snapshot.paramMap.get('subject') || '';
+  }
+
+  ngOnInit(): void {
+    this.route.paramMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        const nextSubject = params.get('subject') || '';
+        if (nextSubject !== this.subjectName) {
+          this.subjectName = nextSubject;
+          this.selectedOption = '';
+          this.showRevisionContent = false;
+          this.completedTopics = [];
+          this.currentFlashcardIndex = 0;
+          this.showFlashcardAnswer = false;
+          this.cdr.detectChanges();
+        }
+      });
+  }
 
   selectOption(option: string) {
     this.selectedOption = option;
